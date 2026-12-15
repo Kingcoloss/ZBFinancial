@@ -32,6 +32,10 @@ const text = (page, sel) => page.locator(sel).first().innerText();
 
 (async () => {
   const { server, gas, url } = await startServer({ port: 0 });
+  let statusWrites = 0; // how many times the browser asked the server to change an item's status
+  const statusAt = []; // and when each of them arrived
+  const request = gas.request.bind(gas);
+  gas.request = (action, ...rest) => { if (action === 'item.status') { statusWrites++; statusAt.push(Date.now()); } return request(action, ...rest); };
   const browser = await chromium.launch();
   const results = [];
   const step = async (name, fn) => {
@@ -497,6 +501,384 @@ const text = (page, sel) => page.locator(sel).first().innerText();
     await phone.keyboard.press('Escape');
   });
 
+
+  /* ---------- swimlane board: drag a card to another lane to change its status ---------- */
+  const board = await open(browser, url, 'por@gmail.com', DESKTOP);
+  const laneNames = (p) => p.locator('.lane h2').allInnerTexts();
+  const laneCards = (p) => p.locator('.lane').evaluateAll((l) => l.map((x) => [x.querySelector('h2').textContent, x.querySelectorAll('.kcard').length]));
+  const cardsIn = (p, lane) => p.locator('.lane', { has: p.locator('h2', { hasText: lane }) }).locator('.kcard').allInnerTexts();
+  const mine = () => gas.request('state', {}, 'por@gmail.com').data.state.family; // what the sheet holds now
+  const statusOfItem = (name) => mine().items.find((i) => i.name === name).statusName;
+  const settled = (p) => p.waitForFunction(() => !Object.keys(window.ZB.S.moving).length && document.getElementById('busy').className !== 'on');
+  const clearToast = (p) => p.evaluate(() => document.getElementById('toast').replaceChildren());
+
+  /** Presses on a card with the mouse and drags to the middle of a lane; returns what is needed to let go or look around. */
+  async function mouseDrag(p, cardName, laneName, { release = true } = {}) {
+    const from = await p.locator('.kcard', { hasText: cardName }).locator('.t').boundingBox();
+    const to = await p.locator('.lane', { has: p.locator('h2', { hasText: laneName }) }).boundingBox();
+    await p.mouse.move(from.x + 20, from.y + 10);
+    await p.mouse.down();
+    await p.mouse.move(from.x + 50, from.y + 30, { steps: 3 });
+    await p.mouse.move(to.x + to.width / 2, to.y + 140, { steps: 8 });
+    if (release) await p.mouse.up();
+  }
+
+  await step('board: "กระดาน" swaps the list for one lane per status; status chips make way, the other filters stay; the choice is remembered', async () => {
+    await board.locator('.pill', { hasText: 'รายการ' }).click();
+    assert.equal(await board.locator('.lane').count(), 0, 'the list is the default');
+    await board.locator('.vt', { hasText: 'กระดาน' }).click();
+    assert.deepEqual(await laneNames(board), ['รอดำเนินการ', 'ชำระแล้ว', 'ผ่อนชำระ']);
+    assert.equal(await board.locator('.vt[aria-pressed="true"]').innerText(), 'กระดาน');
+    assert.equal(await board.locator('.chips').count(), 0);
+    assert.equal(await board.locator('[data-fk="filter:owner"]').count(), 1);
+    const total = (await laneCards(board)).reduce((n, l) => n + l[1], 0);
+    assert.equal(total, mine().items.length, 'every item of the month sits in exactly one lane');
+    assert.match(await text(board, '.lane:nth-child(1) .tag'), /ยังไม่เสร็จ/);
+    assert.match(await text(board, '.lane:nth-child(2) .tag'), /เสร็จแล้ว/);
+    assert.match(await text(board, '.board-help'), /ลากการ์ดที่ไอคอนจับ/);
+    await shot(board, 'desktop-board');
+    // the owner filter narrows every lane; the status chips' choice is not applied here
+    const owner = await board.locator('[data-fk="filter:owner"] option', { hasText: 'แม่' }).getAttribute('value');
+    await board.locator('[data-fk="filter:owner"]').selectOption(owner);
+    const own = await board.locator('.kcard').allInnerTexts();
+    assert.ok(own.length > 0 && own.length < total && own.every((t) => t.includes('แม่')), 'only แม่ cards: ' + own.length);
+    await board.getByRole('button', { name: 'ล้างตัวกรอง' }).click();
+    assert.equal(await board.locator('.kcard').count(), total);
+    await board.reload();
+    await board.waitForSelector('.main');
+    await board.locator('.pill', { hasText: 'รายการ' }).click();
+    assert.equal(await board.locator('.lane').count(), 3, 'still the board after a reload');
+  });
+
+  await step('board: dragging with the mouse shows a ghost and the lane it would land in; dropping saves the new status and says what it does to the totals', async () => {
+    assert.equal(await statusOfItem('จองโรงแรม'), 'รอดำเนินการ');
+    const before = mine().dashboard.expense;
+    const writes = statusWrites;
+    await mouseDrag(board, 'จองโรงแรม', 'ชำระแล้ว', { release: false });
+    assert.equal(await board.locator('.kcard.ghost').count(), 1, 'a ghost follows the pointer');
+    assert.equal(await board.locator('.kcard.lifted').count(), 1, 'the card that was lifted stays visible, faded, in its lane');
+    assert.deepEqual(await board.locator('.lane.over h2').allInnerTexts(), ['ชำระแล้ว']);
+    await shot(board, 'desktop-board-dragging');
+    await board.mouse.up();
+    // the card is in its new lane at once, before the sheet answers
+    assert.ok((await cardsIn(board, 'ชำระแล้ว')).some((t) => t.includes('จองโรงแรม')));
+    await settled(board);
+    assert.equal(await board.locator('.kcard.ghost').count(), 0);
+    assert.equal(await board.evaluate(() => document.body.classList.contains('dragging')), false);
+    assert.equal(statusWrites, writes + 1, 'one write for one drop');
+    assert.match(await text(board, '#toast'), /ย้าย “จองโรงแรม” ไปสถานะ “ชำระแล้ว” แล้ว · นับรวมในยอดสรุป/);
+    assert.equal(await statusOfItem('จองโรงแรม'), 'ชำระแล้ว', 'the sheet holds the new status');
+    assert.equal(mine().dashboard.expense, before + 3200, 'and the dashboard now counts it');
+    assert.equal(await board.locator('.kcard', { hasText: 'จองโรงแรม' }).locator('.amt.off, .amt.void').count(), 0, 'a counted amount is drawn in full colour');
+  });
+
+  await step('board: dragging back to a lane that does not count tells you the totals no longer include it', async () => {
+    await clearToast(board);
+    await mouseDrag(board, 'จองโรงแรม', 'รอดำเนินการ');
+    await settled(board);
+    assert.match(await text(board, '#toast'), /ย้าย “จองโรงแรม” ไปสถานะ “รอดำเนินการ” แล้ว · ไม่นับในยอดสรุป แต่นับในสัดส่วนทุกสถานะ/);
+    assert.equal(await statusOfItem('จองโรงแรม'), 'รอดำเนินการ');
+    assert.equal(await board.locator('.kcard', { hasText: 'จองโรงแรม' }).locator('.amt.off').count(), 1, 'muted, like a bill still to pay');
+  });
+
+  await step('board: dropping in the same lane, outside every lane, or pressing Escape changes nothing and saves nothing', async () => {
+    const writes = statusWrites;
+    const lanesBefore = JSON.stringify(await laneCards(board));
+    await mouseDrag(board, 'จองโรงแรม', 'รอดำเนินการ'); // same lane
+    const title = await board.locator('h1').boundingBox();
+    const from = await board.locator('.kcard', { hasText: 'จองโรงแรม' }).locator('.t').boundingBox();
+    await board.mouse.move(from.x + 20, from.y + 10);
+    await board.mouse.down();
+    await board.mouse.move(title.x + 30, title.y + 10, { steps: 8 });
+    assert.equal(await board.locator('.lane.over').count(), 0, 'nothing is highlighted outside the lanes');
+    await board.mouse.up(); // outside every lane
+    await mouseDrag(board, 'จองโรงแรม', 'ชำระแล้ว', { release: false });
+    await board.keyboard.press('Escape');
+    assert.equal(await board.locator('.kcard.ghost').count(), 0);
+    await board.mouse.up();
+    await board.waitForTimeout(250);
+    assert.equal(statusWrites, writes, 'no request reached the server');
+    assert.equal(JSON.stringify(await laneCards(board)), lanesBefore);
+    assert.equal(await board.locator('[role=dialog]').count(), 0, 'letting go after a drag does not open the status dialog');
+  });
+
+  await step('board: if the sheet refuses the move, the card goes back and the reason is shown', async () => {
+    const f = mine();
+    const view = { familyId: f.id };
+    const made = gas.request('item.save', {
+      familyId: f.id, name: 'ค่าน้ำประปา', amount: 180, date: '2026-10-10', view,
+      categoryId: f.categories.find((c) => c.kind === 'EXPENSE').id, statusId: f.statuses.find((x) => x.name === 'รอดำเนินการ').id
+    }, 'por@gmail.com');
+    assert.equal(made.ok, true);
+    await board.reload();
+    await board.waitForSelector('.main');
+    await board.locator('.pill', { hasText: 'รายการ' }).click();
+    await board.locator('.kcard', { hasText: 'ค่าน้ำประปา' }).waitFor();
+    gas.request('item.remove', { familyId: f.id, id: made.data.result.id, view }, 'por@gmail.com'); // someone else deletes it first
+    const lanesBefore = JSON.stringify(await laneCards(board));
+    await mouseDrag(board, 'ค่าน้ำประปา', 'ชำระแล้ว');
+    await settled(board);
+    assert.match(await text(board, '#toast'), /ไม่พบรายการนี้ อาจถูกลบไปแล้ว/);
+    assert.equal(await board.locator('#toast p.err').count(), 1, 'shown as an error');
+    assert.equal(JSON.stringify(await laneCards(board)), lanesBefore, 'back in the lane the sheet still has');
+    await board.reload();
+    await board.waitForSelector('.main');
+    await board.locator('.pill', { hasText: 'รายการ' }).click();
+  });
+
+  await step('board: without dragging: arrow keys on the grip step one lane and keep the focus; the grip opens the status dialog', async () => {
+    const id = await board.locator('.kcard', { hasText: 'จองโรงแรม' }).evaluate((n) => n.getAttribute('data-id'));
+    const grip = board.locator('[data-fk="grip:' + id + '"]');
+    assert.match(await grip.getAttribute('aria-label'), /^เปลี่ยนสถานะ จองโรงแรม \(ตอนนี้ รอดำเนินการ\)$/);
+    await grip.focus();
+    await board.keyboard.press('ArrowLeft');
+    assert.match(await text(board, '#toast'), /อยู่สถานะแรกแล้ว/);
+    await board.keyboard.press('ArrowRight');
+    await settled(board);
+    assert.equal(await statusOfItem('จองโรงแรม'), 'ชำระแล้ว');
+    assert.equal(await board.evaluate(() => document.activeElement.getAttribute('data-fk')), 'grip:' + id, 'focus stayed on the same card');
+    assert.match(await grip.getAttribute('aria-label'), /ตอนนี้ ชำระแล้ว/);
+    await board.keyboard.press('ArrowLeft');
+    await settled(board);
+    assert.equal(await statusOfItem('จองโรงแรม'), 'รอดำเนินการ');
+    await board.keyboard.press('Enter');
+    const dlg = board.getByRole('dialog');
+    await dlg.waitFor();
+    assert.match(await dlg.innerText(), /เปลี่ยนสถานะ/);
+    assert.equal(await board.locator('#f-statusId option:checked').innerText(), 'รอดำเนินการ (ไม่นับในยอดสรุป)');
+    await board.keyboard.press('Escape');
+    await dlg.waitFor({ state: 'detached' });
+  });
+
+  await step('board: moves made in quick succession reach the sheet one at a time, in order, and every card ends where it was dropped', async () => {
+    await board.route('**/rpc/api', async (route) => { await new Promise((r) => setTimeout(r, 350)); await route.continue(); }); // a slow sheet
+    const two = await board.locator('.lane').first().locator('.kcard').evaluateAll((n) => n.slice(0, 2).map((c) => ({ id: c.getAttribute('data-id'), name: c.querySelector('b').textContent })));
+    assert.equal(two.length, 2);
+    const writes = statusWrites;
+    const press = async (key) => {
+      for (const c of two) {
+        await board.locator('[data-fk="grip:' + c.id + '"]').focus();
+        await board.keyboard.press(key);
+      }
+    };
+    await press('ArrowRight');
+    // both cards are in the next lane already, although the sheet has answered neither
+    assert.equal(await board.evaluate(() => Object.keys(window.ZB.S.moving).length), 2);
+    const inLane = await cardsIn(board, 'ชำระแล้ว');
+    assert.ok(two.every((c) => inLane.some((t) => t.includes(c.name))), 'both cards show in ชำระแล้ว at once');
+    await settled(board);
+    assert.equal(statusWrites, writes + 2);
+    assert.ok(statusAt[statusAt.length - 1] - statusAt[statusAt.length - 2] >= 300, 'the second request waited for the first to be answered');
+    assert.deepEqual(two.map((c) => statusOfItem(c.name)), ['ชำระแล้ว', 'ชำระแล้ว']);
+    await press('ArrowLeft'); // and back, so what follows starts from the same board
+    await settled(board);
+    assert.deepEqual(two.map((c) => statusOfItem(c.name)), ['รอดำเนินการ', 'รอดำเนินการ']);
+    await board.unroute('**/rpc/api');
+  });
+
+  /** One finger on a phone: Chromium turns these into touch pointer events, as a real screen does. */
+  async function finger(p) {
+    const cdp = await p.context().newCDPSession(p);
+    const send = (type, pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map((q) => ({ x: q.x, y: q.y, id: 1 })) });
+    return {
+      down: (q) => send('touchStart', [q]),
+      move: async (q) => { await send('touchMove', [q]); await p.waitForTimeout(20); },
+      up: () => send('touchEnd', []),
+      cancel: () => send('touchCancel', [])
+    };
+  }
+
+  await step('phone: the board is lanes you swipe sideways, with the next lane peeking in; the page itself does not scroll sideways', async () => {
+    await phone.reload();
+    await phone.waitForSelector('.main');
+    await phone.locator('.tabs .tab', { hasText: 'รายการ' }).click();
+    await phone.locator('.vt', { hasText: 'กระดาน' }).click();
+    await phone.locator('.lane').first().waitFor();
+    const lanes = await phone.locator('.lane').evaluateAll((l) => l.map((x) => x.getBoundingClientRect()).map((r) => ({ x: r.x, w: r.width })));
+    assert.equal(lanes.length, 3);
+    assert.ok(lanes[0].w > 280 && lanes[0].w < 340, 'first lane is wide enough to read: ' + lanes[0].w);
+    assert.ok(lanes[1].x < PHONE.width - 12, 'the second lane peeks in so people know to swipe: ' + lanes[1].x);
+    assert.ok(lanes[2].x > PHONE.width, 'the third is off-screen until the board scrolls');
+    assert.ok(await phone.evaluate(() => document.querySelector('.lanes').scrollWidth > document.querySelector('.lanes').clientWidth));
+    assert.ok(await phone.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), 'no sideways page scroll');
+    const grip = await phone.locator('.grip').first().boundingBox();
+    assert.ok(grip.width >= 44 && grip.height >= 44, 'the grip is a full-size touch target');
+    await shot(phone, 'phone-board');
+  });
+
+  await step('phone: a finger on the grip drags the card; at the screen edge the board scrolls to the lane that is off-screen; letting go saves', async () => {
+    const name = (await cardsIn(phone, 'รอดำเนินการ'))[0].split('\n')[0];
+    const target = mine().statuses[2];
+    assert.equal(target.name, 'ผ่อนชำระ');
+    const grip = await phone.locator('.lane').first().locator('.grip').first().boundingBox();
+    const start = { x: grip.x + 22, y: grip.y + 22 };
+    const lanesBox = await phone.locator('.lanes').boundingBox();
+    const f = await finger(phone);
+    const scrollBefore = await phone.evaluate(() => window.scrollY);
+    await f.down(start);
+    for (let k = 1; k <= 6; k++) await f.move({ x: start.x + k * 8, y: start.y + k * 6 }); // past the slop: a drag has begun
+    assert.equal(await phone.locator('.kcard.ghost').count(), 1);
+    // to the right-hand edge of the board and hold there while it scrolls
+    for (let x = start.x + 48; x < lanesBox.x + lanesBox.width - 12; x += 30) await f.move({ x, y: start.y + 40 });
+    await f.move({ x: lanesBox.x + lanesBox.width - 12, y: start.y + 40 });
+    await phone.waitForFunction(() => document.querySelector('.lanes').scrollLeft > 150);
+    await phone.waitForFunction(() => document.querySelector('.lane.over')); // a lane the card is not in is now under the finger
+    await shot(phone, 'phone-board-dragging');
+    // keep going to the very end so the last lane is the one under the finger
+    await phone.waitForFunction(() => { const l = document.querySelector('.lanes'); return l.scrollLeft + l.clientWidth >= l.scrollWidth - 1; });
+    await f.up();
+    await settled(phone);
+    assert.equal(await phone.evaluate(() => window.scrollY), scrollBefore, 'the page did not scroll up or down');
+    assert.equal(mine().items.find((i) => i.name === name).statusId, target.id, `“${name}” is now in ${target.name} in the sheet`);
+    assert.match(await text(phone, '#toast'), new RegExp('ย้าย “' + name + '” ไปสถานะ “ผ่อนชำระ” แล้ว'));
+    assert.ok(await phone.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), 'no sideways page scroll after the drop');
+  });
+
+  await step('phone: a tap on the grip opens the status dialog as a bottom sheet; touching the card elsewhere does not start a drag', async () => {
+    await phone.locator('.lanes').evaluate((n) => { n.scrollLeft = 0; });
+    const writes = statusWrites;
+    const first = phone.locator('.lane').first().locator('.kcard').first();
+    const box = await first.locator('.t').boundingBox();
+    const f = await finger(phone);
+    await f.down({ x: box.x + 20, y: box.y + 10 });
+    for (let k = 1; k <= 4; k++) await f.move({ x: box.x + 20 + k * 20, y: box.y + 10 });
+    assert.equal(await phone.locator('.kcard.ghost').count(), 0, 'only the grip starts a drag on a touch screen');
+    await f.up();
+    await phone.locator('.lane').first().locator('.grip').first().tap();
+    const dlg = phone.getByRole('dialog');
+    await dlg.waitFor();
+    await phone.waitForTimeout(350);
+    const b = await dlg.boundingBox();
+    assert.ok(Math.abs(b.y + b.height - PHONE.height) < 2 && b.width === PHONE.width, 'bottom sheet');
+    assert.equal(statusWrites, writes);
+    await phone.keyboard.press('Escape');
+    await dlg.waitFor({ state: 'detached' });
+    await f.down({ x: 200, y: 400 });
+    await f.cancel();
+  });
+
+
+  /* ---------- phones: tap the status on the item ---------- */
+  const row = (p, name) => p.locator('.item.itm', { hasText: name });
+  const sheetOptions = (p) => p.locator('[role=dialog] .sopt');
+
+  await step('phone: in the list the status is a button; name and amount on top, then the chip with edit and delete on one line', async () => {
+    await phone.reload();
+    await phone.waitForSelector('.main');
+    await phone.locator('.tabs .tab', { hasText: 'รายการ' }).click();
+    await phone.locator('.vt', { hasText: 'รายการ' }).click();
+    const rows = await phone.locator('.item.itm').count();
+    assert.ok(rows > 5);
+    assert.equal(await phone.locator('.stchip').count(), rows, 'an admin can change every row');
+    assert.equal(await phone.getByRole('button', { name: /^สถานะ / }).count(), 0, 'the separate "สถานะ" button is gone on a phone');
+    const r = row(phone, 'ค่าไฟ');
+    assert.equal(await r.locator('.stchip').getAttribute('aria-label'), 'เปลี่ยนสถานะ ค่าไฟ (ตอนนี้ ชำระแล้ว)');
+    const title = await r.locator('.t b').boundingBox();
+    const amount = await r.locator('.amt').boundingBox();
+    const chip = await r.locator('.stchip').boundingBox();
+    const edit = await r.getByRole('button', { name: 'แก้ไข ค่าไฟ' }).boundingBox();
+    assert.ok(chip.y > title.y + title.height - 2, 'the chip sits under the name');
+    assert.ok(Math.abs(amount.y - title.y) < 8 && amount.x > title.x + 60, 'amount is on the name line, at the right');
+    assert.ok(Math.abs((chip.y + chip.height / 2) - (edit.y + edit.height / 2)) < 6 && edit.x > chip.x + chip.width, 'edit and delete share the chip line');
+    assert.ok(chip.height >= 44 && chip.width >= 44, 'a full-size touch target');
+    assert.equal(await phone.locator('.item.itm .tag.exp, .item.itm .tag.inc').first().isVisible(), false, 'the sign and colour of the amount already say income or expense');
+    assert.ok(await phone.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), 'no sideways page scroll');
+    await shot(phone, 'phone-list-status-chip');
+  });
+
+  await step('phone: tapping the status opens every status as a big row; one tap on another saves at once, closes, and says what it does to the totals', async () => {
+    await phone.route('**/rpc/api', async (route) => { await new Promise((r) => setTimeout(r, 400)); await route.continue(); }); // a slow sheet
+    const r = row(phone, 'ค่าไฟ');
+    await r.locator('.stchip').click();
+    const dlg = phone.getByRole('dialog');
+    await dlg.waitFor();
+    await phone.waitForTimeout(350);
+    const b = await dlg.boundingBox();
+    assert.ok(Math.abs(b.y + b.height - PHONE.height) < 2 && b.width === PHONE.width, 'a bottom sheet');
+    assert.match(await text(phone, '[role=dialog] h2'), /เปลี่ยนสถานะ/);
+    assert.match(await text(phone, '[role=dialog] .dlg-b > p'), /“ค่าไฟ” -2,450 บาท/);
+    assert.deepEqual(await sheetOptions(phone).locator('b').allInnerTexts(), ['รอดำเนินการ', 'ชำระแล้ว', 'ผ่อนชำระ']);
+    assert.deepEqual(await sheetOptions(phone).evaluateAll((n) => n.map((x) => x.getAttribute('aria-checked'))), ['false', 'true', 'false']);
+    assert.match(await sheetOptions(phone).nth(1).innerText(), /ตอนนี้/);
+    assert.match(await sheetOptions(phone).first().innerText(), /ยังไม่เสร็จ[\s\S]*ไม่นับในยอดสรุป แต่นับในสัดส่วนทุกสถานะ/);
+    assert.equal(await phone.evaluate(() => document.activeElement.getAttribute('aria-checked') + ':' + document.activeElement.querySelector('b').textContent), 'true:ชำระแล้ว', 'focus starts on the current status');
+    assert.equal(await dlg.getByRole('button', { name: 'บันทึก' }).count(), 0, 'there is no save button to hunt for');
+    const heights = await sheetOptions(phone).evaluateAll((n) => n.map((x) => x.getBoundingClientRect().height));
+    assert.ok(heights.every((h) => h >= 56), 'every status is a comfortable tap target: ' + heights);
+    await shot(phone, 'phone-status-sheet');
+    const writes = statusWrites;
+    await sheetOptions(phone).first().click(); // รอดำเนินการ
+    await dlg.waitFor({ state: 'detached' });
+    // the row already shows the new status although the sheet has not answered
+    assert.equal(await phone.evaluate(() => Object.keys(window.ZB.S.moving).length), 1);
+    assert.match(await r.locator('.stchip').innerText(), /รอดำเนินการ/);
+    assert.equal(await r.locator('.stchip').getAttribute('aria-disabled'), 'true', 'locked while it is being saved');
+    assert.equal(await r.locator('.amt.off').count(), 1, 'muted, like a bill still to pay');
+    await settled(phone);
+    assert.equal(statusWrites, writes + 1);
+    assert.equal(await statusOfItem('ค่าไฟ'), 'รอดำเนินการ');
+    assert.match(await text(phone, '#toast'), /ย้าย “ค่าไฟ” ไปสถานะ “รอดำเนินการ” แล้ว · ไม่นับในยอดสรุป แต่นับในสัดส่วนทุกสถานะ/);
+    assert.equal(await phone.evaluate(() => document.activeElement.getAttribute('data-fk')), 'chip-st:' + (await r.locator('.stchip').evaluate((n) => n.getAttribute('data-fk').slice(8))), 'focus is back on the chip');
+    assert.equal(await r.locator('.stchip').getAttribute('aria-disabled'), null);
+  });
+
+  await step('phone: choosing the status the item already has just closes the sheet; the status filter chips follow a change', async () => {
+    const writes = statusWrites;
+    const r = row(phone, 'ค่าไฟ');
+    await r.locator('.stchip').click();
+    await phone.getByRole('dialog').waitFor();
+    await sheetOptions(phone).first().click(); // already รอดำเนินการ
+    await phone.getByRole('dialog').waitFor({ state: 'detached' });
+    await phone.waitForTimeout(300);
+    assert.equal(statusWrites, writes, 'nothing to save');
+    await r.locator('.stchip').click(); // and put it back
+    await phone.getByRole('dialog').waitFor();
+    await sheetOptions(phone).nth(1).click();
+    await settled(phone);
+    assert.equal(await statusOfItem('ค่าไฟ'), 'ชำระแล้ว');
+    assert.match(await text(phone, '#toast'), /ไปสถานะ “ชำระแล้ว” แล้ว · นับรวมในยอดสรุป/);
+    await phone.unroute('**/rpc/api');
+  });
+
+  await step('phone: on the board each card carries the same status button under its text; it moves the card without dragging', async () => {
+    await phone.locator('.vt', { hasText: 'กระดาน' }).click();
+    await phone.locator('.lane').first().waitFor();
+    const card = phone.locator('.kcard', { hasText: 'ค่าไฟ' });
+    const cb = await card.boundingBox();
+    const chip = await card.locator('.stchip').boundingBox();
+    const text = await card.locator('.t').boundingBox();
+    assert.ok(chip.y > text.y + text.height - 2 && chip.x >= cb.x + 44, 'the chip sits under the text, clear of the grip');
+    assert.ok(chip.x + chip.width <= cb.x + cb.width, 'and inside the card');
+    assert.equal(await card.locator('.amt').evaluate((n) => n.getBoundingClientRect().right <= n.closest('.kcard').getBoundingClientRect().right), true);
+    await clearToast(phone);
+    await phone.evaluate(() => document.querySelector('.lanes').scrollIntoView({ block: 'start' }));
+    await shot(phone, 'phone-board-status-chip');
+    await card.locator('.stchip').click();
+    await phone.getByRole('dialog').waitFor();
+    await sheetOptions(phone).nth(2).click(); // ผ่อนชำระ, the lane that is off-screen
+    await settled(phone);
+    assert.equal(await statusOfItem('ค่าไฟ'), 'ผ่อนชำระ');
+    assert.ok((await cardsIn(phone, 'ผ่อนชำระ')).some((t) => t.includes('ค่าไฟ')), 'the card is now in the third lane');
+    assert.equal(await phone.locator('.lane').first().locator('.kcard', { hasText: 'ค่าไฟ' }).count(), 0);
+    // a tap on the grip opens the same sheet on a phone
+    await phone.locator('.kcard', { hasText: 'ค่าไฟ' }).locator('.grip').tap();
+    await phone.getByRole('dialog').waitFor();
+    assert.equal(await sheetOptions(phone).count(), 3);
+    await sheetOptions(phone).nth(1).click(); // back to ชำระแล้ว
+    await settled(phone);
+    assert.equal(await statusOfItem('ค่าไฟ'), 'ชำระแล้ว');
+  });
+
+  await step('desktop: none of this shows on a wide screen: no status button on rows or cards, the "สถานะ" button stays', async () => {
+    assert.equal(await board.locator('.stchip').first().isVisible(), false);
+    assert.equal(await board.locator('.kchip').first().isVisible(), false);
+    await board.locator('.vt', { hasText: 'รายการ' }).click();
+    assert.equal(await board.locator('.stchip').first().isVisible(), false);
+    assert.ok(await board.getByRole('button', { name: /^สถานะ / }).count() > 5, 'every editable row still has the "สถานะ" button');
+    assert.equal(await board.locator('.item.itm .tag.exp, .item.itm .tag.inc').first().isVisible(), true, 'and the income / expense tag');
+    await board.locator('.vt', { hasText: 'กระดาน' }).click();
+  });
+
   /* ---------- roles and access ---------- */
   await step('viewer: reads everything, no add / edit / delete anywhere', async () => {
     for (const tab of ['รายการ', 'ประเภท', 'หมวดหมู่', 'สถานะ', 'ผู้ใช้']) {
@@ -515,7 +897,46 @@ const text = (page, sel) => page.locator(sel).first().innerText();
     const editable = await member.locator('.item', { has: member.locator('.act') }).allInnerTexts();
     assert.equal(editable.length, 2, 'only the two rows น้องมิว owns can be changed');
     assert.ok(editable.every((t) => t.includes('น้องมิว')));
-    assert.equal(await member.getByRole('button', { name: /^สถานะ / }).count(), 2, 'quick status change only on their own rows');
+    assert.equal(await member.locator('.stchip').count(), 2, 'the status is a button only on their own rows');
+    assert.equal(await member.getByRole('button', { name: /^สถานะ / }).count(), 0, 'on a phone the chip replaces the "สถานะ" button');
+    const others = await member.locator('.item.itm .tag.st').evaluateAll((n) => n.filter((x) => x.offsetParent !== null).length);
+    assert.ok(others > 0, 'rows they cannot change still show their status as plain text');
+  });
+
+  await step('board, member: only the cards they own have a grip, and the page says so', async () => {
+    await member.locator('.vt', { hasText: 'กระดาน' }).click();
+    await member.locator('.lane').first().waitFor();
+    const grips = await member.locator('.kcard.can').allInnerTexts();
+    assert.equal(grips.length, 2, 'the two items น้องมิว owns');
+    assert.ok(grips.every((t) => t.includes('น้องมิว')));
+    assert.equal(await member.locator('.grip').count(), 2);
+    assert.match(await text(member, '.board-help'), /ย้ายได้เฉพาะรายการของคุณ/);
+    const others = await member.locator('.kcard:not(.can)').count();
+    assert.ok(others > 0);
+    // pressing on somebody else's card does nothing
+    const writes = statusWrites;
+    const other = await member.locator('.kcard:not(.can) .t').first().boundingBox();
+    const f = await finger(member);
+    await f.down({ x: other.x + 10, y: other.y + 10 });
+    for (let k = 1; k <= 5; k++) await f.move({ x: other.x + 10 + k * 15, y: other.y + 10 });
+    await f.up();
+    assert.equal(await member.locator('.kcard.ghost').count(), 0);
+    assert.equal(statusWrites, writes);
+  });
+
+  await step('board, viewer: sees every lane but has no grip and cannot move a card with the mouse either', async () => {
+    await viewer.locator('.pill', { hasText: 'รายการ' }).click();
+    await viewer.locator('.vt', { hasText: 'กระดาน' }).click();
+    await viewer.locator('.lane').first().waitFor();
+    assert.equal(await viewer.locator('.grip').count(), 0);
+    assert.match(await text(viewer, '.board-help'), /ดูอย่างเดียว/);
+    const writes = statusWrites;
+    const lanesBefore = JSON.stringify(await laneCards(viewer));
+    const name = (await viewer.locator('.lane').first().locator('.kcard .t b').first().innerText());
+    await mouseDrag(viewer, name, 'ชำระแล้ว');
+    assert.equal(await viewer.locator('.kcard.ghost').count(), 0);
+    assert.equal(statusWrites, writes);
+    assert.equal(JSON.stringify(await laneCards(viewer)), lanesBefore);
   });
 
   await step('stranger: told they are not invited, with the email shown and a retry', async () => {
@@ -547,20 +968,30 @@ const text = (page, sel) => page.locator(sel).first().innerText();
           await page.locator('[data-fk="filter:owner"]').selectOption({ index: 1 }); // keeps the "clear" button on screen too
           filtered = true;
         }
-        const over = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
-        assert.ok(over <= 0, `${tab} @${width}: page is ${over}px wider than the screen`);
-        const small = await page.evaluate(() => Array.from(document.querySelectorAll('button, a.skip, select, input'))
-          .filter((n) => n.offsetParent !== null && !n.closest('.skip'))
-          .map((n) => ({ n: (n.getAttribute('aria-label') || n.textContent || n.id).trim().slice(0, 20), h: n.getBoundingClientRect().height, w: n.getBoundingClientRect().width }))
-          .filter((b) => b.h < 43.5 || b.w < 43.5));
-        assert.deepEqual(small, [], `${tab} @${width}: targets under 44px`);
+        const check = async (label) => {
+          const over = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+          assert.ok(over <= 0, `${label} @${width}: page is ${over}px wider than the screen`);
+          const small = await page.evaluate(() => Array.from(document.querySelectorAll('button, a.skip, select, input'))
+            .filter((n) => n.offsetParent !== null && !n.closest('.skip'))
+            .map((n) => ({ n: (n.getAttribute('aria-label') || n.textContent || n.id).trim().slice(0, 20), h: n.getBoundingClientRect().height, w: n.getBoundingClientRect().width }))
+            .filter((b) => b.h < 43.5 || b.w < 43.5));
+          assert.deepEqual(small, [], `${label} @${width}: targets under 44px`);
+        };
+        await check(tab);
+        if (tab === 'รายการ') { // the same page as swimlanes: wide lanes on a desktop, a swipeable row on a phone
+          await page.locator('.vt', { hasText: 'กระดาน' }).click();
+          await page.locator('.lane').first().waitFor();
+          await check('กระดาน');
+          if ([320, 768, 1920].includes(width)) await shot(page, `responsive-board-${width}`);
+          await page.locator('.vt', { hasText: 'รายการ' }).click();
+        }
       }
       if ([320, 768, 1920].includes(width)) await shot(page, `responsive-${width}`);
     }
   });
 
   await step('no script errors in any session', async () => {
-    const all = [phone, desk, viewer, member, stranger].flatMap((p) => p.errors);
+    const all = [phone, desk, board, viewer, member, stranger].flatMap((p) => p.errors);
     assert.deepEqual(all.filter((e) => !/403|Failed to load resource/.test(e)), []);
   });
 

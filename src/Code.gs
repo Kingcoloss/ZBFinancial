@@ -86,7 +86,7 @@ function diagnose() {
 }
 
 var Diag = {
-  FILES: ['Index', 'Styles', 'JsCore', 'JsViews', 'JsForms', 'JsMain'],
+  FILES: ['Index', 'Styles', 'JsCore', 'JsViews', 'JsBoard', 'JsForms', 'JsMain'],
 
   esc_: function (v) {
     return String(v).replace(/[&<>"]/g, function (c) {
@@ -138,7 +138,7 @@ var Diag = {
     });
     attempt('ประกอบหน้า Index ได้', function () {
       var html = HtmlService.createTemplateFromFile('Index').evaluate().getContent();
-      if (html.indexOf('window.ZB') < 0) throw new Error('หน้าเว็บประกอบแล้วแต่ไม่มีโค้ด JavaScript ตรวจชื่อไฟล์ JsCore / JsViews / JsForms / JsMain');
+      if (html.indexOf('window.ZB') < 0) throw new Error('หน้าเว็บประกอบแล้วแต่ไม่มีโค้ด JavaScript ตรวจชื่อไฟล์ JsCore / JsViews / JsBoard / JsForms / JsMain');
       return html.length + ' ตัวอักษร';
     });
 

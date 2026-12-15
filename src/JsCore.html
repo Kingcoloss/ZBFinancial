@@ -49,7 +49,9 @@
     left: '<path d="M15 6l-6 6 6 6"/>',
     right: '<path d="M9 6l6 6-6 6"/>',
     down: '<path d="M6 9l6 6 6-6"/>',
-    info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>'
+    info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>',
+    grip: '<circle cx="9" cy="6" r="1.4"/><circle cx="15" cy="6" r="1.4"/><circle cx="9" cy="12" r="1.4"/><circle cx="15" cy="12" r="1.4"/><circle cx="9" cy="18" r="1.4"/><circle cx="15" cy="18" r="1.4"/>',
+    board: '<rect x="3" y="3" width="5" height="18" rx="1"/><rect x="10" y="3" width="5" height="11" rx="1"/><rect x="17" y="3" width="4" height="15" rx="1"/>'
   };
   /** Static, trusted SVG strings only. */
   function icon(name, size, stroke) {
@@ -91,9 +93,26 @@
     more: false,
     busy: 0,
     filter: { status: 'all', owner: 'all', type: 'all', cat: 'all' }, // items list: 'all' or an id of the family on screen
+    itemsView: loadItemsView(), // 'list' or 'board' (swimlanes by status)
+    moving: {}, // item id -> status id it was dragged to and the server has not confirmed yet
     fatal: null,
     view: loadView()
   };
+
+  function loadItemsView() {
+    try {
+      return localStorage.getItem('zb.itemsView') === 'board' ? 'board' : 'list';
+    } catch (e) {
+      return 'list';
+    }
+  }
+  function setItemsView(key) {
+    S.itemsView = key === 'board' ? 'board' : 'list';
+    try {
+      localStorage.setItem('zb.itemsView', S.itemsView);
+    } catch (e) { /* private mode: the choice is kept until the page closes */ }
+    ZB.render();
+  }
 
   function loadView() {
     try {
@@ -178,6 +197,6 @@
     toastTimer = setTimeout(() => box.replaceChildren(), isError ? 7000 : 3500);
   }
 
-  Object.assign(ZB, { S, el, icon, baht, short, fmtDate, monthLabel, clock, call, toast, ApiError, ROLE, KIND, MONTHS, MEANING, meaningOf });
+  Object.assign(ZB, { S, el, icon, baht, short, fmtDate, monthLabel, clock, call, toast, ApiError, ROLE, KIND, MONTHS, MEANING, meaningOf, setItemsView });
 })();
 </script>

@@ -34,6 +34,7 @@
   /* ---- shell ---- */
 
   function render() {
+    if (ZB.board.hold()) return; // a card is being dragged: the screen is rebuilt once it lands
     const root = document.getElementById('root');
     if (S.fatal) return renderFatal(root);
     if (!S.data) return;
@@ -272,6 +273,7 @@
     const f = d.family;
     const can = f.can;
     const month = monthLabel(d.meta.month);
+    const board = isBoard();
     const shown = passing(f, null);
     const edit = (tab, id) => ({ label: 'แก้ไข', run: () => ZB.forms.edit(tab, id) });
     const del = (tab, id) => ({ label: 'ลบ', cls: 'del', run: () => ZB.forms.remove(tab, id) });
@@ -279,8 +281,10 @@
     return {
       items: {
         title: 'รายการ (Items)',
-        hint: 'รายรับรายจ่ายแต่ละครั้ง มีเจ้าของเป็นผู้ใช้หนึ่งคน · แสดงเดือน ' + month + ' (' +
+        hint: (board ? 'แต่ละช่องคือหนึ่งสถานะ ลากการ์ดไปวางช่องอื่นเพื่อเปลี่ยนสถานะ' : 'รายรับรายจ่ายแต่ละครั้ง มีเจ้าของเป็นผู้ใช้หนึ่งคน') +
+          ' · แสดงเดือน ' + month + ' (' +
           (shown.length === f.items.length ? f.items.length + ' รายการ' : shown.length + ' จาก ' + f.items.length + ' รายการ') + ')',
+        views: true,
         add: can.addItem && '+ เพิ่มรายการ',
         secondary: importAction(f),
         empty: f.items.length ? 'ไม่มีรายการที่ตรงกับตัวกรองในเดือนนี้ (' + describeFilters(f) + ')' : 'ยังไม่มีรายการในเดือนนี้ เริ่มบันทึกรายการแรกได้เลย',
@@ -374,11 +378,15 @@
 
   const NONE = { status: 'all', owner: 'all', type: 'all', cat: 'all' };
   const FIELD = { status: 'statusId', owner: 'ownerId', type: 'typeId', cat: 'categoryId' };
-  const filtering = () => Object.keys(NONE).some((k) => S.filter[k] !== 'all');
+  /** The board shows every status as a lane, so the status filter (chips) is left out there and kept for the list. */
+  const isBoard = () => S.tab === 'items' && S.itemsView === 'board';
+  const active = () => Object.keys(NONE).filter((k) => S.filter[k] !== 'all' && !(k === 'status' && isBoard()));
+  const filtering = () => active().length > 0;
 
   /** The month's items that pass every filter except `skip` (and `skip2`), so each choice can say how many it would leave. */
   function passing(f, skip, skip2) {
-    return f.items.filter((i) => Object.keys(FIELD).every((k) => k === skip || k === skip2 || S.filter[k] === 'all' || i[FIELD[k]] === S.filter[k]));
+    return f.items.filter((i) => Object.keys(FIELD).every((k) =>
+      k === skip || k === skip2 || (k === 'status' && isBoard()) || S.filter[k] === 'all' || i[FIELD[k]] === S.filter[k]));
   }
 
   function tally(items, key) {
@@ -408,7 +416,7 @@
       cat: (id) => (f.categories.find((x) => x.id === id) || {}).name
     };
     const label = { status: 'สถานะ', owner: 'เจ้าของ', type: 'ประเภท', cat: 'หมวดหมู่' };
-    return Object.keys(NONE).filter((k) => S.filter[k] !== 'all').map((k) => label[k] + ' ' + name[k](S.filter[k])).join(' · ');
+    return active().map((k) => label[k] + ' ' + name[k](S.filter[k])).join(' · ');
   }
 
   /** One chip per status with how many items of the month it holds; the pressed one is the filter. */
@@ -451,7 +459,7 @@
       ? f.types.map((t) => ({ label: t.name, items: inType(t) })).filter((g) => g.items.length)
       : [{ items: inType(f.types.find((t) => t.id === S.filter.type)) }];
     return el('div', { class: 'filters', 'data-fk': 'filters' },
-      statusChips(f),
+      !isBoard() && statusChips(f),
       el('div', { class: 'fsels' },
         dropdown('owner', 'เจ้าของ', 'ทุกคน', passing(f, 'owner'), [{ items: f.members.map((m) => entry(m.userId, m.name, owners)) }]),
         dropdown('type', 'ประเภท', 'ทุกประเภท', passing(f, 'type'), [{ items: f.types.map((t) => entry(t.id, t.name, types)) }]),
@@ -459,20 +467,43 @@
         filtering() && el('button', { class: 'btn ghost clear', 'data-fk': 'filter-clear', onClick: clearFilters }, 'ล้างตัวกรอง')));
   }
 
+  /** List or swimlane board for the items of the month; the choice is remembered on this device. */
+  function viewToggle() {
+    const btn = (key, text, ic, tip) => el('button', {
+      class: 'vt', 'data-fk': 'view:' + key, 'aria-pressed': String(S.itemsView === key), title: tip, onClick: () => ZB.setItemsView(key)
+    }, icon(ic, 18), text);
+    return el('div', { class: 'vtoggle', role: 'group', 'aria-label': 'มุมมองรายการ' },
+      btn('list', 'รายการ', 'list', 'ดูเป็นรายการเรียงตามวันที่'),
+      btn('board', 'กระดาน', 'board', 'ดูเป็นกระดานสถานะ ลากการ์ดเพื่อเปลี่ยนสถานะ'));
+  }
+
   function page(d) {
     if (S.tab === 'dash') return dashboard(d);
     const m = modules(d)[S.tab];
+    const f = d.family;
     const own = m.emptyAction || (m.add && { label: m.add, run: () => ZB.forms.add(S.tab) });
+    const empty = () => emptyBlock(m.empty, own, f.items.length === 0 && m.secondary);
+    let body;
+    if (m.views && isBoard()) {
+      // lanes need at least one status and one item to show; otherwise say what is missing, as the list does
+      body = !f.statuses.length
+        ? el('section', { class: 'card list', 'aria-label': m.title }, emptyBlock('ยังไม่มีสถานะ เพิ่มสถานะแรกเพื่อให้กระดานมีช่อง', { label: 'ไปหน้าสถานะ', run: () => go('status') }))
+        : m.rows.length
+          ? el('section', { class: 'board-wrap', 'aria-label': 'กระดานสถานะ' }, ZB.board.view(f, passing(f, null)))
+          : el('section', { class: 'card list', 'aria-label': m.title }, empty());
+    } else {
+      body = el('section', { class: 'card list', 'aria-label': m.title }, m.rows.length ? m.rows.map(rowView) : empty());
+    }
     return [
       el('div', { class: 'page-h' },
         el('div', {}, el('h1', {}, m.title), el('p', {}, m.hint)),
         el('div', { class: 'tools' },
+          m.views && viewToggle(),
           !m.noMonth && stepper(),
           m.secondary && el('button', { class: 'btn ghost', 'data-fk': m.secondary.fk, onClick: m.secondary.run }, m.secondary.label),
           m.add && el('button', { class: 'btn', 'data-fk': 'add', onClick: () => ZB.forms.add(S.tab) }, m.add))),
       m.filters,
-      el('section', { class: 'card list', 'aria-label': m.title },
-        m.rows.length ? m.rows.map(rowView) : emptyBlock(m.empty, own, d.family.items.length === 0 && m.secondary))
+      body
     ];
   }
 

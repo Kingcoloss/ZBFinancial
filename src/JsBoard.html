@@ -1,0 +1,287 @@
+<script>
+/* Board: the month's items as swimlanes, one lane per status. Dragging a card into another lane changes
+   its status; the move shows at once and is saved with the same "item.status" call as the status dialog.
+   One pointer-events path serves mouse, finger and pen. Without dragging: tap the grip to pick a status
+   from the dialog, or press the left / right arrow on the grip to step one lane. */
+(function () {
+  'use strict';
+  const ZB = window.ZB;
+  const { S, el, icon, baht, fmtDate, KIND, MEANING, meaningOf } = ZB;
+
+  const SLOP = 6;      // px the pointer must travel before a press becomes a drag (a plain tap still opens the dialog)
+  const EDGE = 56;     // px from a border where the board / page starts to scroll by itself
+  const SPEED = 18;    // px per frame at the very border
+
+  const laneOf = (f, i) => {
+    const id = S.moving[i.id] || i.statusId;
+    return f.statuses.some((s) => s.id === id) ? id : f.defaultStatusId;
+  };
+  const statusOf = (f, id) => f.statuses.find((s) => s.id === id);
+
+  /* ---- drawing ---- */
+
+  /** Amount colour follows the lane the card is in: normal, muted (not finished) or struck through (cancelled). */
+  const amtOff = (s) => (s.cancelled ? ' void' : s.counted ? '' : ' off');
+
+  function help(f, items) {
+    const mine = items.filter((i) => i.canEdit).length;
+    if (!mine) {
+      return f.role === 'viewer'
+        ? 'บทบาทของคุณคือดูอย่างเดียว จึงดูกระดานได้แต่ย้ายสถานะไม่ได้'
+        : 'ย้ายสถานะได้เฉพาะรายการของตัวเอง เดือนนี้ยังไม่มีรายการของคุณ';
+    }
+    const base = 'ลากการ์ดที่ไอคอนจับ (⋮⋮) ไปวางในช่องสถานะอื่น หรือกดไอคอนเพื่อเลือกสถานะจากรายการ';
+    return mine === items.length ? base : base + ' · ย้ายได้เฉพาะรายการของคุณ (การ์ดที่มีไอคอนจับ)';
+  }
+  const KEYS = ' ใช้คีย์บอร์ด: โฟกัสที่ไอคอนจับแล้วกดลูกศรซ้ายหรือขวาเพื่อย้ายไปช่องข้าง ๆ';
+
+  function card(f, i) {
+    const lane = statusOf(f, laneOf(f, i));
+    const kind = KIND[i.kind];
+    const saving = !!S.moving[i.id];
+    return el('li', {
+      class: 'kcard' + (i.canEdit ? ' can' : '') + (saving ? ' saving' : ''), 'data-id': i.id,
+      onPointerdown: i.canEdit ? (e) => press(e, i) : null
+    },
+    i.canEdit && el('button', {
+      class: 'grip', 'data-fk': 'grip:' + i.id, 'aria-disabled': saving ? 'true' : null, // stays in place so the keyboard keeps its spot
+      'aria-label': 'เปลี่ยนสถานะ ' + i.name + ' (ตอนนี้ ' + lane.name + ')',
+      title: 'ลากไปวางในสถานะอื่น · กดเพื่อเลือกสถานะ · ลูกศรซ้าย/ขวาเพื่อย้ายไปช่องข้าง ๆ',
+      onClick: () => { if (!S.moving[i.id]) ZB.forms.setStatus(i.id); },
+      onKeydown: (e) => step(e, i),
+      onContextmenu: (e) => e.preventDefault() // a long press on a phone must start a drag, not a menu
+    }, icon('grip', 20)),
+    el('div', { class: 't' }, el('b', {}, i.name), el('small', {}, i.categoryName + ' · ' + i.ownerName + ' · ' + fmtDate(i.date))),
+    el('span', { class: 'amt ' + kind.cls + amtOff(lane) }, kind.sign + baht(i.amount)));
+  }
+
+  function totals(items) {
+    const sum = (k) => Math.round(items.filter((i) => i.kind === k).reduce((n, i) => n + i.amount, 0) * 100) / 100;
+    const income = sum('INCOME');
+    const expense = sum('EXPENSE');
+    const parts = [income > 0 && 'รายรับ ' + baht(income), expense > 0 && 'รายจ่าย ' + baht(expense)].filter(Boolean);
+    return parts.length ? el('p', { class: 'lane-sum' }, parts.join(' · ')) : null;
+  }
+
+  function lane(f, s, items) {
+    const m = MEANING[meaningOf(s)];
+    return el('section', { class: 'lane', 'data-status': s.id, 'aria-labelledby': 'lane-' + s.id },
+      el('header', { class: 'lane-h' },
+        el('h2', { id: 'lane-' + s.id }, s.name),
+        el('span', { class: 'lane-n' }, String(items.length), el('span', { class: 'sr' }, ' รายการ')),
+        el('span', { class: 'tag ' + m.cls, title: m.sub }, m.label)),
+      totals(items),
+      items.length
+        ? el('ul', { class: 'cards' }, items.map((i) => card(f, i)))
+        : el('p', { class: 'lane-empty' }, el('span', { class: 'e-idle' }, 'ยังไม่มีรายการ'), el('span', { class: 'e-over' }, 'วางที่นี่เพื่อย้ายมาสถานะนี้')));
+  }
+
+  /** `items` are the month's items that pass the owner / type / category filters. */
+  function view(f, items) {
+    const by = {};
+    f.statuses.forEach((s) => { by[s.id] = []; });
+    items.forEach((i) => by[laneOf(f, i)].push(i));
+    return el('div', { class: 'board', 'data-fk': 'board' },
+      el('p', { class: 'board-help' }, help(f, items), items.some((i) => i.canEdit) && el('span', { class: 'sr' }, KEYS)),
+      el('div', { class: 'lanes' }, f.statuses.map((s) => lane(f, s, by[s.id]))));
+  }
+
+  /* ---- saving a move ---- */
+
+  /** What the new lane does to the numbers, said only when it differs from the lane the card left. */
+  function effect(from, to) {
+    return meaningOf(from) === meaningOf(to) ? '' : ' · ' + MEANING[meaningOf(to)].sub;
+  }
+
+  /**
+   * Moves go to the sheet one at a time, in the order they were made. Two calls in flight together could
+   * come back in the wrong order, and an older answer would draw a card in the lane it has just left.
+   * Each card is already in its new lane while it waits (S.moving), so the queue is not felt.
+   */
+  const queue = [];
+  let sending = false;
+
+  function moveTo(item, statusId) {
+    const f = S.data.family;
+    const to = statusOf(f, statusId);
+    const from = statusOf(f, laneOf(f, item));
+    if (!to || !from || to.id === from.id || S.moving[item.id]) return;
+    S.moving[item.id] = to.id;
+    queue.push({ familyId: f.id, item, from, to });
+    ZB.render(); // the card is already in its new lane while the sheet is being written
+    if (!sending) send();
+  }
+
+  function send() {
+    const m = queue.shift();
+    sending = !!m;
+    if (!m) return;
+    const next = () => {
+      delete S.moving[m.item.id]; // from here the answer of the sheet decides which lane the card is in
+      ZB.render();
+      send();
+    };
+    ZB.call('item.status', { familyId: m.familyId, id: m.item.id, statusId: m.to.id }).then(() => {
+      next();
+      ZB.toast('ย้าย “' + m.item.name + '” ไปสถานะ “' + m.to.name + '” แล้ว' + effect(m.from, m.to));
+    }, (e) => {
+      next(); // back to the lane the sheet still has
+      ZB.toast(e.message, true);
+    });
+  }
+
+  /** Arrow keys on the grip: one lane left or right, for people who do not drag. */
+  function step(e, item) {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    e.preventDefault();
+    const f = S.data.family;
+    const ids = f.statuses.map((s) => s.id);
+    const next = ids[ids.indexOf(laneOf(f, item)) + (e.key === 'ArrowRight' ? 1 : -1)];
+    if (next) moveTo(item, next);
+    else ZB.toast(e.key === 'ArrowRight' ? 'การ์ดนี้อยู่สถานะสุดท้ายแล้ว' : 'การ์ดนี้อยู่สถานะแรกแล้ว');
+  }
+
+  /* ---- dragging ---- */
+
+  let D = null;          // the press or drag in progress
+  let deferred = false;  // a render was asked for while dragging
+  let justDragged = false;
+
+  /** A mouse drags from anywhere on the card; a finger or pen only from the grip, so the rest of the card still scrolls the page. */
+  function press(e, item) {
+    if (D || !e.isPrimary || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    if (e.pointerType !== 'mouse' && !e.target.closest('.grip')) return;
+    if (S.moving[item.id]) return; // saving: the card is locked until the sheet answers
+    D = { item, card: e.currentTarget, pid: e.pointerId, x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, on: false, laneId: null, ghost: null, raf: 0 };
+    window.addEventListener('pointermove', onMove, { passive: false });
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+    window.addEventListener('keydown', onKey, true);
+  }
+
+  function begin() {
+    // the screen may have been rebuilt between the press and the first move: hold on to the card that is on it now
+    D.card = document.querySelector('.kcard[data-id="' + D.item.id + '"]') || D.card;
+    const r = D.card.getBoundingClientRect();
+    D.dx = D.x0 - r.left;
+    D.dy = D.y0 - r.top;
+    D.ghost = D.card.cloneNode(true);
+    D.ghost.classList.add('ghost');
+    D.ghost.removeAttribute('data-id');
+    D.ghost.setAttribute('aria-hidden', 'true');
+    D.ghost.querySelectorAll('[data-fk]').forEach((n) => { n.removeAttribute('data-fk'); n.tabIndex = -1; });
+    D.ghost.style.width = r.width + 'px';
+    document.body.append(D.ghost);
+    D.card.classList.add('lifted');
+    document.body.classList.add('dragging');
+    D.on = true;
+    D.raf = requestAnimationFrame(tick);
+  }
+
+  function onMove(e) {
+    if (!D || e.pointerId !== D.pid) return;
+    D.x = e.clientX;
+    D.y = e.clientY;
+    if (!D.on) {
+      if (Math.hypot(D.x - D.x0, D.y - D.y0) < SLOP) return;
+      begin();
+    }
+    if (e.cancelable) e.preventDefault();
+    follow();
+  }
+
+  function follow() {
+    D.ghost.style.transform = 'translate(' + (D.x - D.dx) + 'px,' + (D.y - D.dy) + 'px) rotate(1.2deg)';
+    const t = document.elementFromPoint(D.x, D.y); // the ghost ignores the pointer, so this is what is under the finger
+    const lane = t && t.closest ? t.closest('.lane') : null;
+    const id = lane ? lane.getAttribute('data-status') : null;
+    if (id === D.laneId) return;
+    D.laneId = id;
+    document.querySelectorAll('.lane.over').forEach((n) => n.classList.remove('over'));
+    // dropping on the lane the card already sits in changes nothing, so it is not offered
+    if (lane && id !== laneOf(S.data.family, D.item)) lane.classList.add('over');
+  }
+
+  /** While a card is held near a border, the board (sideways) or the page (up and down) moves under it. */
+  function tick() {
+    if (!D || !D.on) return;
+    const ramp = (gap) => Math.ceil(SPEED * Math.min(1, Math.max(0, 1 - gap / EDGE)));
+    const lanes = document.querySelector('.lanes');
+    let moved = false;
+    if (lanes && lanes.scrollWidth > lanes.clientWidth) {
+      const r = lanes.getBoundingClientRect();
+      if (D.y >= r.top - EDGE && D.y <= r.bottom + EDGE) {
+        const left = D.x - r.left;
+        const right = r.right - D.x;
+        const before = lanes.scrollLeft;
+        if (left < EDGE) lanes.scrollLeft -= ramp(left);
+        else if (right < EDGE) lanes.scrollLeft += ramp(right);
+        moved = lanes.scrollLeft !== before;
+      }
+    }
+    const bar = document.querySelector('.tabbar');
+    const floor = bar && bar.offsetParent !== null ? bar.getBoundingClientRect().top : window.innerHeight;
+    const before = window.scrollY;
+    if (D.y < EDGE) window.scrollBy(0, -ramp(D.y));
+    else if (D.y > floor - EDGE && D.y <= floor) window.scrollBy(0, ramp(floor - D.y));
+    if (moved || window.scrollY !== before) follow(); // what is under the finger changed although the finger did not
+    D.raf = requestAnimationFrame(tick);
+  }
+
+  function stop() {
+    window.removeEventListener('pointermove', onMove);
+    window.removeEventListener('pointerup', onUp);
+    window.removeEventListener('pointercancel', onCancel);
+    window.removeEventListener('keydown', onKey, true);
+    if (D.raf) cancelAnimationFrame(D.raf);
+    if (D.ghost) D.ghost.remove();
+    D.card.classList.remove('lifted');
+    document.querySelectorAll('.lane.over').forEach((n) => n.classList.remove('over'));
+    document.body.classList.remove('dragging');
+    const done = D;
+    D = null;
+    if (done.on) {
+      justDragged = true; // the click that follows a drag must not open the status dialog
+      setTimeout(() => { justDragged = false; }, 120);
+    }
+    if (deferred) {
+      deferred = false;
+      ZB.render();
+    }
+    return done;
+  }
+
+  function onUp(e) {
+    if (!D || e.pointerId !== D.pid) return;
+    const d = stop();
+    if (d.on && d.laneId) moveTo(d.item, d.laneId);
+  }
+  function onCancel(e) {
+    if (D && e.pointerId === D.pid) stop();
+  }
+  function onKey(e) {
+    if (e.key === 'Escape' && D) {
+      e.stopPropagation();
+      stop();
+    }
+  }
+
+  document.addEventListener('click', (e) => {
+    if (justDragged) {
+      e.stopPropagation();
+      e.preventDefault();
+    }
+  }, true);
+
+  /** The screen must not be rebuilt under a card that is being held; it is rebuilt as soon as the card lands. */
+  function hold() {
+    if (D && D.on) {
+      deferred = true;
+      return true;
+    }
+    return false;
+  }
+
+  ZB.board = { view, hold };
+})();
+</script>

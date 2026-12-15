@@ -52,7 +52,7 @@ test('diagnose passes every check on a healthy install', () => {
   assert.equal(report.ok, true);
   assert.equal(byName(report, 'อีเมล Google').detail, 'owner@example.com');
   assert.match(byName(report, 'Users').detail, /1 แถว/);
-  assert.equal(report.checks.length, 6 + 1 + 1 + 1 + 7 + 1, 'files, template, identity, sheet, seven tabs, registration');
+  assert.equal(report.checks.length, 7 + 1 + 1 + 1 + 7 + 1, 'files, template, identity, sheet, seven tabs, registration');
   ok('state', {});
 });
 

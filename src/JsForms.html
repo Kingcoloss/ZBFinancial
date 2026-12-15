@@ -59,6 +59,7 @@
 
   /**
    * cfg: title, intro (text), fields[], submit (label; null = info only), danger, success (toast text),
+   *      bare (no footer buttons: the dialog's own choices act at once),
    *      onSubmit(values) -> Promise, extra(slot, ctx) + extraAfter (field name): custom content that
    *      sits under that field, ctx.submit is the submit button. field: name, label, type, value,
    *      placeholder, options, disabled, hint, optional, maxLength, inputMode, autofocus, onChange(value, ctx).
@@ -78,7 +79,7 @@
       }
     };
 
-    const form = el('form', { class: 'dlg-b' + (cfg.extra ? ' long' : ''), novalidate: true });
+    const form = el('form', { class: 'dlg-b' + (cfg.extra ? ' long' : '') + (cfg.bare ? ' bare' : ''), novalidate: true });
     const slot = cfg.extra ? el('div', { class: 'slot' }) : null;
     if (cfg.intro) form.append(el('p', {}, cfg.intro));
     (cfg.fields || []).forEach((f) => {
@@ -437,6 +438,42 @@
     });
   }
 
+  /**
+   * Phones: the status of an item is a button, and this is what it opens. Every status is one big row;
+   * a tap on one saves it at once (no save button) through the same queue as dragging on the board.
+   */
+  function pickStatus(id) {
+    const f = S.data.family;
+    const found = f.items.find((i) => i.id === id);
+    if (!found) return ZB.toast('ไม่พบรายการนี้ อาจถูกลบไปแล้ว', true);
+    if (S.moving[id]) return;
+    const x = ZB.live(found);
+    const choose = (s) => {
+      closeModal();
+      if (s.id !== x.statusId) ZB.board.move(x, s.id);
+    };
+    openForm({
+      title: 'เปลี่ยนสถานะ',
+      intro: '“' + x.name + '” ' + KIND[x.kind].sign + baht(x.amount) + ' บาท ของ ' + x.ownerName + ' วันที่ ' + fmtDate(x.date),
+      fields: [], submit: null, bare: true,
+      extra: (slot) => {
+        slot.append(
+          el('div', { class: 'sopts', role: 'radiogroup', 'aria-label': 'สถานะ' }, f.statuses.map((s) => {
+            const m = MEANING[meaningOf(s)];
+            const cur = s.id === x.statusId;
+            return el('button', {
+              type: 'button', class: 'sopt' + (cur ? ' cur' : ''), role: 'radio', 'aria-checked': String(cur), 'data-autofocus': cur ? '' : null, onClick: () => choose(s)
+            },
+            el('span', { class: 'dot', 'aria-hidden': 'true' }),
+            el('span', { class: 't' },
+              el('span', { class: 'n' }, el('b', {}, s.name), el('span', { class: 'tag ' + m.cls }, m.label), cur && el('em', {}, 'ตอนนี้')),
+              el('small', {}, m.sub)));
+          })),
+          el('p', {}, 'แตะสถานะที่ต้องการ ระบบบันทึกลง Google Sheet ให้ทันที ไม่ต้องกดบันทึกอีก'));
+      }
+    });
+  }
+
   /* ---- copy items from another month ---- */
 
   /** The status the copies start in: one that is still to be done, because last month's paid bill is not yet paid this month. */
@@ -617,6 +654,6 @@
     ZB.call('state', {}).then(() => ZB.toast('กำลังแสดง “' + S.data.family.name + '”')).catch((e) => ZB.toast(e.message, true));
   }
 
-  ZB.forms = { add, edit, remove, setStatus, importItems, openView, switchFamily };
+  ZB.forms = { add, edit, remove, setStatus, pickStatus, importItems, openView, switchFamily };
 })();
 </script>

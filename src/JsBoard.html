@@ -47,12 +47,13 @@
       class: 'grip', 'data-fk': 'grip:' + i.id, 'aria-disabled': saving ? 'true' : null, // stays in place so the keyboard keeps its spot
       'aria-label': 'เปลี่ยนสถานะ ' + i.name + ' (ตอนนี้ ' + lane.name + ')',
       title: 'ลากไปวางในสถานะอื่น · กดเพื่อเลือกสถานะ · ลูกศรซ้าย/ขวาเพื่อย้ายไปช่องข้าง ๆ',
-      onClick: () => { if (!S.moving[i.id]) ZB.forms.setStatus(i.id); },
+      onClick: () => { if (!S.moving[i.id]) (ZB.isPhone() ? ZB.forms.pickStatus : ZB.forms.setStatus)(i.id); },
       onKeydown: (e) => step(e, i),
       onContextmenu: (e) => e.preventDefault() // a long press on a phone must start a drag, not a menu
     }, icon('grip', 20)),
     el('div', { class: 't' }, el('b', {}, i.name), el('small', {}, i.categoryName + ' · ' + i.ownerName + ' · ' + fmtDate(i.date))),
-    el('span', { class: 'amt ' + kind.cls + amtOff(lane) }, kind.sign + baht(i.amount)));
+    el('span', { class: 'amt ' + kind.cls + amtOff(lane) }, kind.sign + baht(i.amount)),
+    i.canEdit && el('div', { class: 'kchip' }, ZB.statusChip(i, lane))); // phones: tap the status, as in the list
   }
 
   function totals(items) {
@@ -282,6 +283,6 @@
     return false;
   }
 
-  ZB.board = { view, hold };
+  ZB.board = { view, hold, move: moveTo };
 })();
 </script>

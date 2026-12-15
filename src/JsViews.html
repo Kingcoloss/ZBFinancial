@@ -3,7 +3,7 @@
 (function () {
   'use strict';
   const ZB = window.ZB;
-  const { S, el, icon, baht, short, fmtDate, monthLabel, clock, ROLE, KIND, MEANING, meaningOf } = ZB;
+  const { S, el, icon, baht, short, fmtDate, monthLabel, clock, ROLE, KIND, MEANING, meaningOf, live } = ZB;
 
   const NAV = [
     ['dash', 'ภาพรวม'],
@@ -144,19 +144,21 @@
   }
 
   /** Status chip: blue when it counts in the totals, dashed when still open, solid grey when cancelled. */
-  function statusTag(i) {
+  function statusTag(i, wideOnly) {
     const m = MEANING[meaningOf(i)];
-    return el('span', { class: 'tag ' + m.cls, title: m.label + ': ' + m.sub }, i.statusName);
+    // on a phone the chip (a button) takes its place; whoever cannot change the status still sees the tag
+    return el('span', { class: 'tag ' + m.cls + (wideOnly ? ' only-wide' : ''), title: m.label + ': ' + m.sub }, i.statusName);
   }
 
   /** Amount colour: normal, muted (open: only in the all-status ratio) or struck through (cancelled). */
   const amtOff = (i) => (i.cancelled ? ' void' : i.counted ? '' : ' off');
 
   function rowView(r) {
-    return el('div', { class: 'item' + (r.current ? ' cur' : ''), 'aria-current': r.current ? 'true' : null },
+    return el('div', { class: 'item' + (r.current ? ' cur' : '') + (r.itm ? ' itm' : ''), 'aria-current': r.current ? 'true' : null },
       el('div', { class: 't' }, el('b', {}, r.title), el('small', {}, r.sub)),
       r.tag && el('span', { class: 'tag ' + (r.tagCls || '') }, r.tag),
       r.status,
+      r.chip,
       r.amt !== undefined && el('span', { class: 'amt ' + (r.amtCls || '') }, r.amt),
       r.actions && r.actions.length > 0 && el('span', { class: 'acts' },
         r.actions.map((a) => el('button', { class: 'act ' + (a.cls || ''), 'data-fk': a.label + ':' + r.id, 'aria-label': a.label + ' ' + r.title, onClick: a.run }, a.label))));
@@ -291,11 +293,12 @@
         emptyAction: f.items.length ? { label: 'ล้างตัวกรอง', run: clearFilters } : null,
         filters: itemFilters(f),
         rows: shown.map((i) => Object.assign(itemTitle(i), {
-          id: i.id,
+          id: i.id, itm: true,
           tag: KIND[i.kind].label, tagCls: KIND[i.kind].cls,
-          status: statusTag(i),
+          status: statusTag(i, i.canEdit),
+          chip: i.canEdit && ZB.statusChip(i),
           amt: KIND[i.kind].sign + baht(i.amount), amtCls: KIND[i.kind].cls + amtOff(i),
-          actions: i.canEdit ? [{ label: 'สถานะ', run: () => ZB.forms.setStatus(i.id) }, edit('items', i.id), del('items', i.id)] : []
+          actions: i.canEdit ? [{ label: 'สถานะ', cls: 'only-wide', run: () => ZB.forms.setStatus(i.id) }, edit('items', i.id), del('items', i.id)] : []
         }))
       },
       types: {
@@ -385,7 +388,7 @@
 
   /** The month's items that pass every filter except `skip` (and `skip2`), so each choice can say how many it would leave. */
   function passing(f, skip, skip2) {
-    return f.items.filter((i) => Object.keys(FIELD).every((k) =>
+    return f.items.map(live).filter((i) => Object.keys(FIELD).every((k) =>
       k === skip || k === skip2 || (k === 'status' && isBoard()) || S.filter[k] === 'all' || i[FIELD[k]] === S.filter[k]));
   }
 

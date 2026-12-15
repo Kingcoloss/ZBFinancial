@@ -106,6 +106,31 @@
       return 'list';
     }
   }
+  /** The width at which the app swaps its top menu for the bottom tab bar; the same one the stylesheet uses. */
+  const isPhone = () => window.matchMedia('(max-width: 720px)').matches;
+
+  /** An item as it will be once the status change that is still being saved lands (see S.moving). */
+  function live(i) {
+    const to = S.moving[i.id];
+    const s = to && S.data && S.data.family && S.data.family.statuses.find((x) => x.id === to);
+    return s ? Object.assign({}, i, { statusId: s.id, statusName: s.name, counted: s.counted, cancelled: s.cancelled }) : i;
+  }
+
+  /**
+   * The status of an item as a button (phones only; wide screens hide it and keep the "สถานะ" button):
+   * one tap opens the list of statuses, one more tap saves. `s` is the status to show, default the item's own.
+   */
+  function statusChip(i, s) {
+    const st = s || { name: i.statusName, counted: i.counted, cancelled: i.cancelled };
+    const m = MEANING[meaningOf(st)];
+    const saving = !!S.moving[i.id];
+    return el('button', {
+      type: 'button', class: 'stchip', 'data-fk': 'chip-st:' + i.id, 'aria-disabled': saving ? 'true' : null, title: m.label + ': ' + m.sub,
+      'aria-label': 'เปลี่ยนสถานะ ' + i.name + ' (ตอนนี้ ' + st.name + ')',
+      onClick: () => { if (!S.moving[i.id]) ZB.forms.pickStatus(i.id); }
+    }, el('span', { class: 'tag stp ' + m.cls }, st.name, icon('down', 16)));
+  }
+
   function setItemsView(key) {
     S.itemsView = key === 'board' ? 'board' : 'list';
     try {
@@ -197,6 +222,6 @@
     toastTimer = setTimeout(() => box.replaceChildren(), isError ? 7000 : 3500);
   }
 
-  Object.assign(ZB, { S, el, icon, baht, short, fmtDate, monthLabel, clock, call, toast, ApiError, ROLE, KIND, MONTHS, MEANING, meaningOf, setItemsView });
+  Object.assign(ZB, { S, el, icon, baht, short, fmtDate, monthLabel, clock, call, toast, ApiError, ROLE, KIND, MONTHS, MEANING, meaningOf, setItemsView, isPhone, live, statusChip });
 })();
 </script>

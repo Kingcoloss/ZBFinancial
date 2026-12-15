@@ -757,6 +757,128 @@ const text = (page, sel) => page.locator(sel).first().innerText();
     await f.cancel();
   });
 
+
+  /* ---------- phones: tap the status on the item ---------- */
+  const row = (p, name) => p.locator('.item.itm', { hasText: name });
+  const sheetOptions = (p) => p.locator('[role=dialog] .sopt');
+
+  await step('phone: in the list the status is a button; name and amount on top, then the chip with edit and delete on one line', async () => {
+    await phone.reload();
+    await phone.waitForSelector('.main');
+    await phone.locator('.tabs .tab', { hasText: 'รายการ' }).click();
+    await phone.locator('.vt', { hasText: 'รายการ' }).click();
+    const rows = await phone.locator('.item.itm').count();
+    assert.ok(rows > 5);
+    assert.equal(await phone.locator('.stchip').count(), rows, 'an admin can change every row');
+    assert.equal(await phone.getByRole('button', { name: /^สถานะ / }).count(), 0, 'the separate "สถานะ" button is gone on a phone');
+    const r = row(phone, 'ค่าไฟ');
+    assert.equal(await r.locator('.stchip').getAttribute('aria-label'), 'เปลี่ยนสถานะ ค่าไฟ (ตอนนี้ ชำระแล้ว)');
+    const title = await r.locator('.t b').boundingBox();
+    const amount = await r.locator('.amt').boundingBox();
+    const chip = await r.locator('.stchip').boundingBox();
+    const edit = await r.getByRole('button', { name: 'แก้ไข ค่าไฟ' }).boundingBox();
+    assert.ok(chip.y > title.y + title.height - 2, 'the chip sits under the name');
+    assert.ok(Math.abs(amount.y - title.y) < 8 && amount.x > title.x + 60, 'amount is on the name line, at the right');
+    assert.ok(Math.abs((chip.y + chip.height / 2) - (edit.y + edit.height / 2)) < 6 && edit.x > chip.x + chip.width, 'edit and delete share the chip line');
+    assert.ok(chip.height >= 44 && chip.width >= 44, 'a full-size touch target');
+    assert.equal(await phone.locator('.item.itm .tag.exp, .item.itm .tag.inc').first().isVisible(), false, 'the sign and colour of the amount already say income or expense');
+    assert.ok(await phone.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), 'no sideways page scroll');
+    await shot(phone, 'phone-list-status-chip');
+  });
+
+  await step('phone: tapping the status opens every status as a big row; one tap on another saves at once, closes, and says what it does to the totals', async () => {
+    await phone.route('**/rpc/api', async (route) => { await new Promise((r) => setTimeout(r, 400)); await route.continue(); }); // a slow sheet
+    const r = row(phone, 'ค่าไฟ');
+    await r.locator('.stchip').click();
+    const dlg = phone.getByRole('dialog');
+    await dlg.waitFor();
+    await phone.waitForTimeout(350);
+    const b = await dlg.boundingBox();
+    assert.ok(Math.abs(b.y + b.height - PHONE.height) < 2 && b.width === PHONE.width, 'a bottom sheet');
+    assert.match(await text(phone, '[role=dialog] h2'), /เปลี่ยนสถานะ/);
+    assert.match(await text(phone, '[role=dialog] .dlg-b > p'), /“ค่าไฟ” -2,450 บาท/);
+    assert.deepEqual(await sheetOptions(phone).locator('b').allInnerTexts(), ['รอดำเนินการ', 'ชำระแล้ว', 'ผ่อนชำระ']);
+    assert.deepEqual(await sheetOptions(phone).evaluateAll((n) => n.map((x) => x.getAttribute('aria-checked'))), ['false', 'true', 'false']);
+    assert.match(await sheetOptions(phone).nth(1).innerText(), /ตอนนี้/);
+    assert.match(await sheetOptions(phone).first().innerText(), /ยังไม่เสร็จ[\s\S]*ไม่นับในยอดสรุป แต่นับในสัดส่วนทุกสถานะ/);
+    assert.equal(await phone.evaluate(() => document.activeElement.getAttribute('aria-checked') + ':' + document.activeElement.querySelector('b').textContent), 'true:ชำระแล้ว', 'focus starts on the current status');
+    assert.equal(await dlg.getByRole('button', { name: 'บันทึก' }).count(), 0, 'there is no save button to hunt for');
+    const heights = await sheetOptions(phone).evaluateAll((n) => n.map((x) => x.getBoundingClientRect().height));
+    assert.ok(heights.every((h) => h >= 56), 'every status is a comfortable tap target: ' + heights);
+    await shot(phone, 'phone-status-sheet');
+    const writes = statusWrites;
+    await sheetOptions(phone).first().click(); // รอดำเนินการ
+    await dlg.waitFor({ state: 'detached' });
+    // the row already shows the new status although the sheet has not answered
+    assert.equal(await phone.evaluate(() => Object.keys(window.ZB.S.moving).length), 1);
+    assert.match(await r.locator('.stchip').innerText(), /รอดำเนินการ/);
+    assert.equal(await r.locator('.stchip').getAttribute('aria-disabled'), 'true', 'locked while it is being saved');
+    assert.equal(await r.locator('.amt.off').count(), 1, 'muted, like a bill still to pay');
+    await settled(phone);
+    assert.equal(statusWrites, writes + 1);
+    assert.equal(await statusOfItem('ค่าไฟ'), 'รอดำเนินการ');
+    assert.match(await text(phone, '#toast'), /ย้าย “ค่าไฟ” ไปสถานะ “รอดำเนินการ” แล้ว · ไม่นับในยอดสรุป แต่นับในสัดส่วนทุกสถานะ/);
+    assert.equal(await phone.evaluate(() => document.activeElement.getAttribute('data-fk')), 'chip-st:' + (await r.locator('.stchip').evaluate((n) => n.getAttribute('data-fk').slice(8))), 'focus is back on the chip');
+    assert.equal(await r.locator('.stchip').getAttribute('aria-disabled'), null);
+  });
+
+  await step('phone: choosing the status the item already has just closes the sheet; the status filter chips follow a change', async () => {
+    const writes = statusWrites;
+    const r = row(phone, 'ค่าไฟ');
+    await r.locator('.stchip').click();
+    await phone.getByRole('dialog').waitFor();
+    await sheetOptions(phone).first().click(); // already รอดำเนินการ
+    await phone.getByRole('dialog').waitFor({ state: 'detached' });
+    await phone.waitForTimeout(300);
+    assert.equal(statusWrites, writes, 'nothing to save');
+    await r.locator('.stchip').click(); // and put it back
+    await phone.getByRole('dialog').waitFor();
+    await sheetOptions(phone).nth(1).click();
+    await settled(phone);
+    assert.equal(await statusOfItem('ค่าไฟ'), 'ชำระแล้ว');
+    assert.match(await text(phone, '#toast'), /ไปสถานะ “ชำระแล้ว” แล้ว · นับรวมในยอดสรุป/);
+    await phone.unroute('**/rpc/api');
+  });
+
+  await step('phone: on the board each card carries the same status button under its text; it moves the card without dragging', async () => {
+    await phone.locator('.vt', { hasText: 'กระดาน' }).click();
+    await phone.locator('.lane').first().waitFor();
+    const card = phone.locator('.kcard', { hasText: 'ค่าไฟ' });
+    const cb = await card.boundingBox();
+    const chip = await card.locator('.stchip').boundingBox();
+    const text = await card.locator('.t').boundingBox();
+    assert.ok(chip.y > text.y + text.height - 2 && chip.x >= cb.x + 44, 'the chip sits under the text, clear of the grip');
+    assert.ok(chip.x + chip.width <= cb.x + cb.width, 'and inside the card');
+    assert.equal(await card.locator('.amt').evaluate((n) => n.getBoundingClientRect().right <= n.closest('.kcard').getBoundingClientRect().right), true);
+    await clearToast(phone);
+    await phone.evaluate(() => document.querySelector('.lanes').scrollIntoView({ block: 'start' }));
+    await shot(phone, 'phone-board-status-chip');
+    await card.locator('.stchip').click();
+    await phone.getByRole('dialog').waitFor();
+    await sheetOptions(phone).nth(2).click(); // ผ่อนชำระ, the lane that is off-screen
+    await settled(phone);
+    assert.equal(await statusOfItem('ค่าไฟ'), 'ผ่อนชำระ');
+    assert.ok((await cardsIn(phone, 'ผ่อนชำระ')).some((t) => t.includes('ค่าไฟ')), 'the card is now in the third lane');
+    assert.equal(await phone.locator('.lane').first().locator('.kcard', { hasText: 'ค่าไฟ' }).count(), 0);
+    // a tap on the grip opens the same sheet on a phone
+    await phone.locator('.kcard', { hasText: 'ค่าไฟ' }).locator('.grip').tap();
+    await phone.getByRole('dialog').waitFor();
+    assert.equal(await sheetOptions(phone).count(), 3);
+    await sheetOptions(phone).nth(1).click(); // back to ชำระแล้ว
+    await settled(phone);
+    assert.equal(await statusOfItem('ค่าไฟ'), 'ชำระแล้ว');
+  });
+
+  await step('desktop: none of this shows on a wide screen: no status button on rows or cards, the "สถานะ" button stays', async () => {
+    assert.equal(await board.locator('.stchip').first().isVisible(), false);
+    assert.equal(await board.locator('.kchip').first().isVisible(), false);
+    await board.locator('.vt', { hasText: 'รายการ' }).click();
+    assert.equal(await board.locator('.stchip').first().isVisible(), false);
+    assert.ok(await board.getByRole('button', { name: /^สถานะ / }).count() > 5, 'every editable row still has the "สถานะ" button');
+    assert.equal(await board.locator('.item.itm .tag.exp, .item.itm .tag.inc').first().isVisible(), true, 'and the income / expense tag');
+    await board.locator('.vt', { hasText: 'กระดาน' }).click();
+  });
+
   /* ---------- roles and access ---------- */
   await step('viewer: reads everything, no add / edit / delete anywhere', async () => {
     for (const tab of ['รายการ', 'ประเภท', 'หมวดหมู่', 'สถานะ', 'ผู้ใช้']) {
@@ -775,7 +897,10 @@ const text = (page, sel) => page.locator(sel).first().innerText();
     const editable = await member.locator('.item', { has: member.locator('.act') }).allInnerTexts();
     assert.equal(editable.length, 2, 'only the two rows น้องมิว owns can be changed');
     assert.ok(editable.every((t) => t.includes('น้องมิว')));
-    assert.equal(await member.getByRole('button', { name: /^สถานะ / }).count(), 2, 'quick status change only on their own rows');
+    assert.equal(await member.locator('.stchip').count(), 2, 'the status is a button only on their own rows');
+    assert.equal(await member.getByRole('button', { name: /^สถานะ / }).count(), 0, 'on a phone the chip replaces the "สถานะ" button');
+    const others = await member.locator('.item.itm .tag.st').evaluateAll((n) => n.filter((x) => x.offsetParent !== null).length);
+    assert.ok(others > 0, 'rows they cannot change still show their status as plain text');
   });
 
   await step('board, member: only the cards they own have a grip, and the page says so', async () => {

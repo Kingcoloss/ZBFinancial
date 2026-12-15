@@ -207,16 +207,37 @@ button { cursor: pointer; background: none; border: 0; padding: 0; text-align: i
 .lane.over .lane-empty .e-over { display: inline; color: var(--accent-ink); font-weight: 600; }
 .kcard { display: flex; align-items: center; gap: 4px; min-height: 56px; padding: 4px 12px 4px 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; user-select: none; -webkit-user-select: none; }
 .kcard.can { padding-left: 4px; cursor: grab; }
-.kcard .t { flex: 1 1 auto; min-width: 0; }
+.kcard .t { flex: 1 1 0; min-width: 0; }
 .kcard .t b { display: block; font-weight: 500; font-size: 14px; overflow-wrap: anywhere; }
 .kcard .t small { display: block; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
 .kcard .amt { flex: none; min-width: 0; font-size: 14px; }
 .grip { flex: none; width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; border-radius: 8px; color: var(--muted); cursor: grab; touch-action: none; -webkit-touch-callout: none; }
 .grip:hover { background: var(--line-soft); color: var(--text); }
+.kcard { flex-wrap: wrap; }
+.kchip { display: none; }
 .kcard.saving { opacity: .6; }
 .kcard.saving, .kcard.saving .grip { cursor: progress; }
 .kcard.lifted { opacity: .4; border-style: dashed; border-color: var(--accent); }
 .kcard.ghost { position: fixed; left: 0; top: 0; z-index: 30; margin: 0; opacity: .97; border-color: var(--accent); box-shadow: 0 14px 30px rgba(17, 24, 39, .28); pointer-events: none; will-change: transform; }
+/* ---- phones: the status on an item is a button that opens the list of statuses ---- */
+.stchip { display: none; align-items: center; min-height: 44px; min-width: 44px; }
+.stchip[aria-disabled="true"] { opacity: .6; cursor: progress; }
+.tag.stp { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 8px 0 12px; font-size: 13px; font-weight: 500; line-height: 1; }
+.sopts { flex: 1 1 100%; display: flex; flex-direction: column; gap: 8px; }
+.sopt { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 64px; padding: 8px 14px; border: 1px solid var(--field); border-radius: 12px; background: var(--surface); }
+.sopt:hover { background: var(--line-soft); }
+.sopt.cur { border: 2px solid var(--accent); padding: 7px 13px; background: #F3F7FF; }
+.sopt .dot { flex: none; width: 24px; height: 24px; border-radius: 50%; border: 2px solid var(--muted); display: flex; align-items: center; justify-content: center; }
+.sopt.cur .dot { border-color: var(--accent); }
+.sopt.cur .dot::after { content: ''; width: 12px; height: 12px; border-radius: 50%; background: var(--accent); }
+.sopt .t { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.sopt .n { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.sopt b { font-size: 16px; font-weight: 600; line-height: 1.4; }
+.sopt em { font-style: normal; font-size: 12px; font-weight: 600; color: var(--accent-ink); }
+.sopt small { font-size: 12px; line-height: 1.4; color: var(--muted); }
+.dlg-b .sopts + p { font-size: 12px; color: var(--muted); }
+.bare .foot { display: none; }
+.long.bare { padding-bottom: 28px; }
 body.dragging { cursor: grabbing; user-select: none; -webkit-user-select: none; }
 body.dragging .lanes { scroll-snap-type: none; }
 
@@ -290,6 +311,17 @@ body.dragging .lanes { scroll-snap-type: none; }
   .item { padding: 8px 12px; }
   .lanes { scroll-padding-left: 0; }
   .lane { flex: 1 0 84%; min-width: 0; }
+  .stchip { display: inline-flex; }
+  .only-wide { display: none; }
+  .kchip { display: block; flex: 1 0 100%; padding-left: 48px; }
+  /* an item in the list: name and amount, then the status chip with edit / delete on the same row */
+  .item.itm { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "t amt" "chip acts"; align-items: center; column-gap: 12px; row-gap: 0; padding: 10px 14px 4px; }
+  .itm > .t { grid-area: t; align-self: start; }
+  .itm > .amt { grid-area: amt; align-self: start; min-width: 0; }
+  .itm > .stchip, .itm > .tag.st { grid-area: chip; justify-self: start; }
+  .itm > .tag.st { margin: 8px 0; }
+  .itm > .acts { grid-area: acts; justify-self: end; }
+  .itm > .tag:not(.st) { display: none; }
 }
 @media (max-width: 380px) {
   .kpi .v { font-size: 22px; }
